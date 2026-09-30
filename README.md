@@ -63,7 +63,7 @@ There is also a `/subagent <agent> <task>` command for spawning directly.
 
 ```typescript
 subagent({ agent: "scout", task: "Analyze the auth module" });
-subagent({ agent: "worker", name: "dark-mode", task: "Implement the dark mode toggle" });
+subagent({ agent: "worker", name: "dark-mode", task: "Implement the dark mode toggle", thinking: "high" });
 ```
 
 | Parameter | Type | Default | Description |
@@ -72,6 +72,7 @@ subagent({ agent: "worker", name: "dark-mode", task: "Implement the dark mode to
 | `task` | string | required | Task prompt |
 | `name` | string | agent name | Display name for the pane and widget. Must be unique — duplicates are auto-suffixed (`scout`, `scout-2`, …) |
 | `model` | string | agent's model | Override the model for this spawn |
+| `thinking` | string | agent's thinking level | Override thinking for this spawn: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Also works without an explicit model and is preserved on resume |
 | `cwd` | string | agent's `cwd` | Working directory (see [Role folders](#role-folders)) |
 
 ### Messaging
@@ -134,7 +135,7 @@ You are a specialized agent that does X...
 | `name` | string | Agent name (used in `agent: "my-agent"`) |
 | `description` | string | Shown in `subagents_list` |
 | `model` | string | Default model |
-| `thinking` | string | `minimal`, `low`, `medium`, or `high` |
+| `thinking` | string | Default thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 | `tools` | string | Strict tool allowlist. Built-ins: `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `powershell`. Extension-backed: `web_search`, `web_fetch`, `safe_bash`, `video_extract`, `youtube_search`, `google_image_search`. Only the extensions backing the listed tools are loaded into the child |
 | `extension-tools` | string | Optional extension-tool access. Use `all` to load normal extensions and expose all extension tools while retaining the built-in `tools` restriction, or provide a comma-separated list of extension tool names to add to the allowlist |
 | `subagent_agents` | string | Comma-separated agent names this agent may spawn. **Presence of this field grants the spawning toolset** (`subagent`, `subagent_message`, `subagents_list`) and restricts spawn targets to the list. Omit it and the agent cannot spawn at all |

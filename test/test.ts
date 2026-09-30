@@ -1,5 +1,6 @@
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { Check } from "typebox/value";
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1332,9 +1333,8 @@ describe("subagent discovery", () => {
         { artifactDir: d, name: "worker" },
       );
       const joined = parts.join(" ");
-      // Model with thinking suffix.
-      assert.ok(joined.includes("--model"), "expected --model");
-      assert.ok(joined.includes("openrouter/z-ai/glm-5.2:medium"), "expected model:thinking");
+      assert.equal(parts[parts.indexOf("--model") + 1], shellEscape("openrouter/z-ai/glm-5.2"));
+      assert.equal(parts[parts.indexOf("--thinking") + 1], shellEscape("medium"));
       // Identity written to a file and appended.
       assert.ok(joined.includes("--append-system-prompt"), "expected --append-system-prompt");
       // Default-deny restriction.
@@ -2237,7 +2237,7 @@ describe("tool registration", () => {
     assert.match(result.content[0].text, /not a known agent/i);
   });
 
-  it("exposes a debloated schema: agent+task required, name/model/cwd optional, no override knobs", () => {
+  it("requires agent+task and allows name/model/thinking/cwd without tool or behavior overrides", () => {
     const { api, registeredTools } = createMockExtensionApi();
     (subagentsModule as any).default(api);
 
@@ -2247,8 +2247,8 @@ describe("tool registration", () => {
     const props = subagentTool.parameters.properties;
     assert.deepEqual(
       Object.keys(props).sort(),
-      ["agent", "cwd", "model", "name", "task"],
-      "only agent/task/name/model/cwd should remain",
+      ["agent", "cwd", "model", "name", "task", "thinking"],
+      "only agent/task/name/model/thinking/cwd should remain",
     );
     assert.deepEqual(
       [...(subagentTool.parameters.required ?? [])].sort(),
@@ -2702,6 +2702,84 @@ describe("subagent interruption", () => {
       reserved.clear();
     }
   });
+
+  it("validates the optional thinking override against Pi's supported levels", () => {
+    const { api, registeredTools } = createMockExtensionApi();
+    (subagentsModule as any).default(api);
+    const schema = registeredTools.find((tool) => tool.name === "subagent").parameters;
+    const params = { agent: "scout", task: "Analyze" };
+    assert.equal(Check(schema, params), true);
+    for (const thinking of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+      assert.equal(Check(schema, { ...params, thinking }), true);
+    }
+    for (const thinking of ["", "invalid", 1, null]) {
+      assert.equal(Check(schema, { ...params, thinking }), false);
+    }
+  });
+
+  for (const scenario of [
+    { label: "agent default", model: "test-model", defaultThinking: "medium", override: undefined, expected: "medium" },
+    { label: "per-call override", model: "test-model", defaultThinking: "medium", override: "high", expected: "high" },
+    { label: "off override", model: "test-model", defaultThinking: "medium", override: "off", expected: "off" },
+    { label: "override without a model", model: undefined, defaultThinking: undefined, override: "low", expected: "low" },
+    { label: "no thinking configured", model: "test-model", defaultThinking: undefined, override: undefined, expected: null },
+  ]) {
+    it(`preserves ${scenario.label} in the launch command, snapshot, and resume`, async () => {
+      await withLaunchTestLock(() => withIsolatedAgentEnv(async ({ projectDir, projectAgentsDir }) => {
+        writeAgentFile(projectAgentsDir, "scout", [
+          "name: scout", "auto-exit: true", "tools: read",
+          ...(scenario.model ? [`model: ${scenario.model}`] : []),
+          ...(scenario.defaultThinking ? [`thinking: ${scenario.defaultThinking}`] : []),
+        ].join("\n"));
+        const parentFile = createSessionFile(projectDir, [{ type: "session", id: "parent-id", version: 3 }]);
+        const ctx = parentContext(parentFile, projectDir);
+        const { api, registeredTools } = createMockExtensionApi();
+        (subagentsModule as any).default(api);
+        const spawnTool = registeredTools.find((tool) => tool.name === "subagent");
+        const messageTool = registeredTools.find((tool) => tool.name === "subagent_message");
+        const testApi = (subagentsModule as any).__test__;
+        const launchCommands: string[] = [];
+        installLaunchHooks(testApi, {
+          sendLongCommand(_surface: string, command: string) {
+            launchCommands.push(command);
+            return "fake-launch-script.sh";
+          },
+        });
+
+        try {
+          const result = await spawnTool.execute("spawn", {
+            agent: "scout", task: "Analyze", thinking: scenario.override,
+          }, undefined, undefined, ctx);
+          assert.equal(result.details?.status, "started");
+          const sessionFile = result.details.sessionFile;
+          const loadout = readSubagentLoadout(sessionFile);
+          assert.equal(loadout?.thinking, scenario.expected);
+          assert.equal(loadout?.model, scenario.model ?? null);
+
+          // Simulate a finished child; resume must use the snapshot, not the profile.
+          testApi.stopSubagentTestTimers();
+          testApi.runningSubagents.clear();
+          writeFileSync(sessionFile, `${JSON.stringify({ type: "session", id: "child-id", version: 3 })}\n`);
+          writeAgentFile(projectAgentsDir, "scout", "name: scout\nthinking: xhigh");
+          const resumed = await messageTool.execute("resume", {
+            name: result.details.name, message: "Continue",
+          }, undefined, undefined, ctx);
+          assert.equal(resumed.details?.status, "started");
+          assert.equal(launchCommands.length, 2);
+          for (const command of launchCommands) {
+            if (scenario.expected) {
+              assert.ok(command.includes(`--thinking ${shellEscape(scenario.expected)}`), command);
+            } else {
+              assert.ok(!command.includes("--thinking"), command);
+            }
+            if (!scenario.model) assert.ok(!command.includes("--model"), command);
+          }
+        } finally {
+          resetSubagentTestState(testApi);
+        }
+      }));
+    });
+  }
 
   it("rejects parallel explicit duplicate names before either launch completes", async () => {
     await withLaunchTestLock(() => withIsolatedAgentEnv(async ({ projectDir, projectAgentsDir }) => {
