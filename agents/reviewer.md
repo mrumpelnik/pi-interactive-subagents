@@ -1,8 +1,8 @@
 ---
 name: reviewer
 description: Read-only review of code or diffs; finds regressions, security and reliability risks, and missing tests
-model: openai-codex/gpt-6-sol
-thinking: medium
+model: openai-codex/gpt-6.1-sol
+thinking: high
 tools: read, grep, find, ls
 system-prompt: append
 auto-exit: true

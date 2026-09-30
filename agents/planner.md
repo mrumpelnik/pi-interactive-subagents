@@ -1,8 +1,8 @@
 ---
 name: planner
 description: Read-only planning for non-trivial changes; maps scope, dependencies, validation, alternatives, and risks
-model: openai-codex/gpt-6-sol
-thinking: medium
+model: openai-codex/gpt-6.1-sol
+thinking: high
 tools: read, grep, find, ls
 system-prompt: append
 interactive: false
