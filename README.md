@@ -1,25 +1,33 @@
 # pi-subagents
 
-Async subagents for [Pi](https://github.com/badlogic/pi-mono), running in a dedicated tmux window. Spawn a sub-agent, keep working in the main session, and get the result steered back when it finishes. Fully non-blocking.
+Async subagents for [Pi](https://github.com/badlogic/pi-mono), running in a dedicated tmux window or native [Rex](https://www.superlogical.com/rex) tab. Spawn a sub-agent, keep working in the main session, and get the result steered back when it finishes. Fully non-blocking.
 
-**Tmux-only fork.** This repository is based on Amos Blomqvist's tmux-only fork at commit [`c3e8b53c0754ae5ccc19fdab5a7481ec039bc2f7`](https://github.com/amosblomqvist/pi-interactive-subagents/commit/c3e8b53c0754ae5ccc19fdab5a7481ec039bc2f7). The inherited MIT license and attribution are retained.
+**Tmux and Rex support.** This repository is based on Amos Blomqvist's tmux-only fork at commit [`c3e8b53c0754ae5ccc19fdab5a7481ec039bc2f7`](https://github.com/amosblomqvist/pi-interactive-subagents/commit/c3e8b53c0754ae5ccc19fdab5a7481ec039bc2f7). The inherited MIT license and attribution are retained.
 
 ## What this fork adds
 
 Compared with the upstream commit above, this fork adds or changes:
 
 - **Dedicated tmux workspace:** children run in an owned `pi-agents` window with tiled panes, detached creation, focus preservation, ownership checks, cleanup, and lazy recreation. It never splits or rearranges the user's Pi window.
+- **Native Rex workspace:** when Pi runs directly in Rex, children share a background `pi-agents` tab with native split panes. Nested descendants reuse that tab, and cleanup closes only recorded child panes, preserving user-added panes. No tmux or Rex app Remote Control setting is needed.
 - **Window controls:** `/agents` commands, `Ctrl+Shift+A`, and `subagent_interrupt` make it possible to focus, stop, or close the child workspace without deleting sessions.
 - **Reliable lifecycle handling:** runtime watcher state is restored after a Pi restart, and per-run completion sentinels prevent stale terminal output from completing a newer child.
 - **Tool and extension isolation:** every child receives an explicit tool allowlist; resumes replay the captured restrictions and refuse legacy snapshots that could relaunch unrestricted.
 - **Current Pi integration:** the code uses the `@earendil-works/pi-*` packages and Pi 0.84 APIs, with local OpenAI Codex agent profiles and `pi-web-access` support.
-- **Regression coverage:** focused tests cover tmux ownership, focus preservation, cleanup/recreation, sentinel isolation, and tool restrictions.
+- **Regression coverage:** tests cover tmux ownership, mocked Rex CLI behavior, backend selection, cross-process window locking, cleanup/recreation, sentinel isolation, and tool restrictions.
 
 See [`UPSTREAM.md`](UPSTREAM.md) for the full lineage and change notes.
 
 ## How it works
 
-`subagent()` returns immediately. The first child creates an owned, lazily created `pi-agents` tmux window; later children (including nested descendants) use tiled panes in that same window. Creation is detached and never steals keyboard focus, and a cross-process claim lock prevents simultaneous creators from making duplicates. A stable root ownership token is propagated through child environments; stable tmux window/pane IDs and ownership options keep unrelated user windows untouched. A live widget above the input tracks every running sub-agent, and when one finishes, its result is steered into the main session as a notification that triggers a new turn.
+`subagent()` returns immediately. The first child lazily creates a `pi-agents` workspace; later children (including nested descendants) share it. Creation preserves keyboard focus, and a cross-process claim lock prevents simultaneous creators from making duplicate workspaces. A stable root ownership token is propagated through child environments. A live widget above the input tracks every running sub-agent, and when one finishes, its result is steered into the main session as a notification that triggers a new turn.
+
+The backend is selected automatically:
+
+- **Inside tmux:** use an owned tmux window with tiled panes, even if tmux itself is running in Rex. Stable pane/window IDs and ownership options protect unrelated user windows.
+- **Directly in Rex:** use a native Rex tab with alternating right/below splits. `REX_SESSION` and `REX_BLOCK` identify the parent context, and `rex` must be on `PATH`. An atomically written, root-scoped ownership record under the system temporary directory tracks full tab/block IDs across reloads and nested processes. Renaming tabs does not affect ownership, and cleanup preserves user-added panes, even if a child is moved to another tab.
+
+Rex operations use the CLI and the existing server connection; they do not require app Remote Control. The local Unix socket path in `REX_SERVER` is decoded and passed as a sandbox capability on both initial launch and resume, just as the tmux socket is. Connection and permission errors are reported, not worked around by starting another Rex server.
 
 ```
 ╭─ Subagents ──────────────────────────── 2 running ─╮
@@ -30,7 +38,7 @@ See [`UPSTREAM.md`](UPSTREAM.md) for the full lineage and change notes.
 
 Spawn several in parallel — they run concurrently and steer results back independently as each finishes.
 
-Panes are kept tiled: the extension re-applies the `tiled` layout after every spawn and exit (debounced). The dedicated window closes after its final child exits and is recreated lazily by the next spawn. `/agents close-window` only closes a window owned by the current root subagent tree.
+In tmux, panes are kept tiled: the extension re-applies the `tiled` layout after every spawn and exit (debounced). Rex preserves the native split layout instead of retiling it. The dedicated workspace closes after its final child exits and is recreated lazily by the next spawn. `/agents close-window` only closes resources owned by the current root subagent tree; in Rex, user-added panes keep their tab open.
 
 If your shell startup is slow and launch commands get dropped before the prompt is ready, raise the delay:
 
@@ -42,7 +50,7 @@ export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500   # default: 500
 
 | Tool | Description |
 | --- | --- |
-| `subagent` | Spawn a sub-agent in a dedicated tmux pane (async) |
+| `subagent` | Spawn a sub-agent in a dedicated tmux or Rex pane (async) |
 | `subagent_message` | Message a sub-agent by name — steers it if running, resumes its session if finished |
 | `subagents_list` | List available agent definitions |
 | `subagent_interrupt` | Interrupt a running child without deleting its session |
@@ -215,11 +223,19 @@ Keep the user config outside this extension checkout: `pi update --extensions` c
 ## Requirements
 
 - [pi](https://github.com/badlogic/pi-mono)
-- [tmux](https://github.com/tmux/tmux)
+- Either [tmux](https://github.com/tmux/tmux) or [Rex](https://www.superlogical.com/rex) with its CLI on `PATH`
+
+For tmux:
 
 ```bash
 tmux new -A -s pi 'pi'
 ```
+
+For Rex, start `pi` directly in a Rex terminal. The CLI must support background window/split creation (`--focus=false`), `session inspect --json`, `send`, `send-key`, `capture --unwrap`, `focus`, and `block close`.
+
+## Tests
+
+`npm test` runs the unit suite, mocked Rex CLI coverage, and cross-process lock tests without modifying a live terminal workspace. `npm run test:tmux` and `npm run test:integration` are separate live tmux checks; run them inside a disposable tmux session. Native Rex end-to-end agent behavior still needs a live smoke test after installation.
 
 ## Upstream and acknowledgements
 

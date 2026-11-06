@@ -1,9 +1,13 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
+import { withWindowLock as withWorkspaceLock } from "./window-lock.ts";
+import { sendLongCommand as sendScriptCommand } from "./shell.ts";
+
+export { shellEscape } from "./shell.ts";
 
 const execFileAsync = promisify(execFile);
 const SUBAGENT_TMUX_LAYOUT = "tiled";
@@ -12,8 +16,6 @@ const WINDOW_OWNER_OPTION = "@pi_subagents_owner";
 const PANE_OWNER_OPTION = "@pi_subagent_owned";
 /** Propagated through child shells so every descendant shares its root window. */
 export const ROOT_OWNER_ENV = "PI_SUBAGENT_ROOT_OWNER";
-const WINDOW_LOCK_TIMEOUT_MS = 10_000;
-const WINDOW_LOCK_RETRY_MS = 10;
 const commandAvailability = new Map<string, boolean>();
 let cachedWindowId: string | null = null;
 let rebalanceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -51,10 +53,6 @@ function requireTmux(): void {
   if (!isTmuxAvailable()) throw new Error(`tmux is required for subagents. ${muxSetupHint()}`);
 }
 
-export function shellEscape(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 function tmux(args: string[]): string {
   return execFileSync("tmux", args, { encoding: "utf8" }).trim();
 }
@@ -79,14 +77,6 @@ export function muxOwnerToken(): string {
   return ownerToken();
 }
 
-function sleepSync(milliseconds: number): void {
-  // createSurface is intentionally synchronous. Atomics.wait gives us a
-  // bounded sleep without spawning a shell while another process owns the
-  // lock.
-  const blocker = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.wait(blocker, 0, 0, milliseconds);
-}
-
 function windowLockPath(): string {
   const key = createHash("sha256")
     .update(`${muxSocketPath() ?? ""}\0${ownerToken()}`)
@@ -94,98 +84,9 @@ function windowLockPath(): string {
   return join(tmpdir(), "pi-subagents-tmux-locks", `${key}.lock`);
 }
 
-function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error: any) {
-    // EPERM means the process exists but cannot be signalled by us.
-    return error?.code === "EPERM";
-  }
-}
-
-/**
- * Reap a lock left by a process that died in the critical section. Rename is
- * used instead of remove so an arriving process never removes a lock that was
- * freshly acquired after our stale check.
- */
-function reapStaleWindowLock(lockPath: string): boolean {
-  let pid: number;
-  try {
-    const owner = readFileSync(join(lockPath, "owner"), "utf8").trim();
-    pid = Number.parseInt(owner.split("-", 1)[0] ?? "", 10);
-  } catch {
-    return false;
-  }
-  if (!Number.isFinite(pid) || pid <= 0 || processIsAlive(pid)) return false;
-
-  const stalePath = `${lockPath}.stale-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
-  try {
-    renameSync(lockPath, stalePath);
-    // A different process may have released the old lock and acquired this
-    // path between our read and rename. Never delete that live replacement.
-    let movedPid = 0;
-    try {
-      const movedOwner = readFileSync(join(stalePath, "owner"), "utf8").trim();
-      movedPid = Number.parseInt(movedOwner.split("-", 1)[0] ?? "", 10);
-    } catch {}
-    if (movedPid <= 0 || processIsAlive(movedPid)) {
-      try { renameSync(stalePath, lockPath); } catch {}
-      return false;
-    }
-    rmSync(stalePath, { recursive: true, force: true });
-    return true;
-  } catch {
-    // Another waiter may have reaped or released it first.
-    return false;
-  }
-}
-
-/**
- * Serialize owned-window discovery and creation across all Pi processes in a
- * root tree. resolveOwnedWindow() followed by new-window is otherwise a
- * classic check/create race when sibling or nested Pi processes start at once.
- */
 function withWindowLock<T>(operation: () => T): T {
   requireTmux();
-  const lockPath = windowLockPath();
-  mkdirSync(dirname(lockPath), { recursive: true });
-
-  const lockOwner = `${process.pid}-${Math.random().toString(16).slice(2, 10)}`;
-  const started = Date.now();
-  for (;;) {
-    let acquired = false;
-    try {
-      mkdirSync(lockPath);
-      acquired = true;
-      writeFileSync(join(lockPath, "owner"), `${lockOwner}\n`, { flag: "wx" });
-      break;
-    } catch (error: any) {
-      if (acquired) {
-        rmSync(lockPath, { recursive: true, force: true });
-        throw error;
-      }
-      if (error?.code !== "EEXIST") throw error;
-      if (reapStaleWindowLock(lockPath)) continue;
-      if (Date.now() - started >= WINDOW_LOCK_TIMEOUT_MS) {
-        throw new Error("Timed out waiting for the pi-agents tmux window lock");
-      }
-      sleepSync(WINDOW_LOCK_RETRY_MS);
-    }
-  }
-
-  try {
-    return operation();
-  } finally {
-    // A stale-lock reaper can move this directory while a PID is being
-    // recycled. Only remove the directory if its ownership marker is still
-    // ours; never delete a replacement lock acquired by another process.
-    try {
-      if (readFileSync(join(lockPath, "owner"), "utf8").trim() === lockOwner) {
-        rmSync(lockPath, { recursive: true, force: true });
-      }
-    } catch {}
-  }
+  return withWorkspaceLock(windowLockPath(), operation);
 }
 
 export function surfaceExists(pane: string): boolean {
@@ -311,16 +212,7 @@ export function sendLongCommand(
   command: string,
   options?: { scriptPath?: string; scriptPreamble?: string },
 ): string {
-  const scriptPath = options?.scriptPath ?? join(
-    tmpdir(), "pi-subagent-scripts", `cmd-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.sh`,
-  );
-  mkdirSync(dirname(scriptPath), { recursive: true });
-  const parts = ["#!/bin/bash"];
-  if (options?.scriptPreamble) parts.push(options.scriptPreamble.trimEnd());
-  parts.push(command);
-  writeFileSync(scriptPath, `${parts.join("\n")}\n`, { mode: 0o755 });
-  sendCommand(surface, `bash ${shellEscape(scriptPath)}`);
-  return scriptPath;
+  return sendScriptCommand(sendCommand, surface, command, options);
 }
 
 export function readScreen(surface: string, lines = 50): string {

@@ -30,7 +30,7 @@ import {
   sendInterrupt,
   surfaceExists,
   shellEscape,
-} from "./tmux.ts";
+} from "./mux.ts";
 
 import {
   countSessionEntryLines,
@@ -513,7 +513,7 @@ function getShellReadyDelayMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 500;
 }
 
-/** Propagate the root tmux-window owner to every descendant Pi process. */
+/** Propagate the root workspace owner to every descendant Pi process. */
 function muxOwnerEnvPart(): string {
   return `${ROOT_OWNER_ENV}=${shellEscape(muxOwnerToken())}`;
 }
@@ -523,10 +523,10 @@ function muxUnavailableResult() {
     content: [
       {
         type: "text" as const,
-        text: `Subagents require tmux. ${muxSetupHint()}`,
+        text: `Subagents require tmux or Rex. ${muxSetupHint()}`,
       },
     ],
-    details: { error: "tmux not available" },
+    details: { error: "tmux or Rex not available" },
   };
 }
 
@@ -1163,7 +1163,7 @@ function steerSubagent(
   } catch (error: any) {
     return {
       error:
-        `Failed to deliver message to subagent "${running.name}" via tmux: ` +
+        `Failed to deliver message to subagent "${running.name}" via terminal: ` +
         `${error?.message ?? String(error)}`,
     };
   }
@@ -1459,7 +1459,7 @@ async function launchSubagent(
   // the shared helper (same code path resume uses — they can't drift).
   applySandboxToParts(parts, loadout, { artifactDir, name: params.name });
 
-  // Build env prefix: root tmux ownership + subagent identity + config dir
+  // Build env prefix: root workspace ownership + subagent identity + config dir
   // propagation + spawn allowlist. The root token is intentionally explicit so
   // nested children do not claim a window using their own pane id.
   const envParts: string[] = [subagentMuxOwnerEnvPart()];
@@ -1483,7 +1483,7 @@ async function launchSubagent(
   envParts.push(`PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`);
   envParts.push(`PI_SUBAGENT_SURFACE=${shellEscape(surface)}`);
   // The sandbox extension stays generic: pass the exact mux capability into
-  // the child rather than making it inspect tmux-specific environment state.
+  // the child rather than making it inspect backend-specific environment state.
   const sandboxUnixSocket = muxSocketPath();
   if (sandboxUnixSocket) {
     envParts.push(`PI_SANDBOX_ALLOW_UNIX_SOCKETS=${shellEscape(JSON.stringify([sandboxUnixSocket]))}`);
@@ -2373,7 +2373,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
         // Build env prefix — replay the snapshot's config dir + spawn whitelist
         // so the resumed process resolves the same agents/extensions and keeps
-        // the same nested-spawn restriction it originally ran with. The root tmux
+        // the same nested-spawn restriction it originally ran with. The root workspace
         // owner is also replayed so resumed descendants reuse the same window.
         const resumeEnvParts: string[] = [subagentMuxOwnerEnvPart()];
         const resumeAgentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? null;
@@ -2390,6 +2390,11 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         resumeEnvParts.push(`PI_SUBAGENT_SESSION=${shellEscape(sessionPath)}`);
         resumeEnvParts.push(`PI_SUBAGENT_ID=${shellEscape(id)}`);
         resumeEnvParts.push(`PI_SUBAGENT_ACTIVITY_FILE=${shellEscape(activityFile)}`);
+        resumeEnvParts.push(`PI_SUBAGENT_SURFACE=${shellEscape(surface)}`);
+        const sandboxUnixSocket = muxSocketPath();
+        if (sandboxUnixSocket) {
+          resumeEnvParts.push(`PI_SANDBOX_ALLOW_UNIX_SOCKETS=${shellEscape(JSON.stringify([sandboxUnixSocket]))}`);
+        }
         if (autoExit) {
           resumeEnvParts.push(`PI_SUBAGENT_AUTO_EXIT=1`);
         }
@@ -2645,7 +2650,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
 
   pi.registerShortcut("ctrl+shift+a", {
-    description: "Focus the pi-agents tmux window",
+    description: "Focus the pi-agents workspace",
     handler: (ctx) => {
       if (!focusAgentWindow()) ctx.ui.notify("No pi-agents window exists yet.", "info");
     },

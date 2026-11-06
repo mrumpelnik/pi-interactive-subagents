@@ -1,7 +1,7 @@
 {
   "name": "pi-subagents",
   "version": "4.0.0",
-  "description": "Tmux-only asynchronous subagents for Pi",
+  "description": "Asynchronous subagents for Pi in tmux or Rex",
   "keywords": ["pi-package"],
   "license": "MIT",
   "author": "Amos Blomqvist",
@@ -12,7 +12,7 @@
   },
   "type": "module",
   "scripts": {
-    "test": "node --test test/test.ts",
+    "test": "node --test test/test.ts test/rex.test.ts test/window-lock.test.ts",
     "test:tmux": "node --test test/tmux-window.test.ts",
     "test:integration": "node --test --test-concurrency=1 test/integration/*.test.ts"
   },
