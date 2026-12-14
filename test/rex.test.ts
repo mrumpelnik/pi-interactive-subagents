@@ -9,10 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const originalEnv = { ...process.env };
-const root = `rex-test-${process.pid}`;
-const session = "session:test";
+const root = `block:rex-test-${process.pid}`;
 const server = "unix:///test/rex%20server.sock";
-const stateKey = createHash("sha256").update(`${server}\0${session}\0${root}`).digest("hex");
+const stateKey = createHash("sha256").update(`${server}\0${root}`).digest("hex");
 const stateDir = join(tmpdir(), "pi-subagents-rex", stateKey);
 let windows: any[] = [];
 let nextId = 0;
@@ -34,8 +33,8 @@ function run(command: string, args: string[]): string {
   args = args.slice(1);
   calls.push(args);
   const value = (flag: string) => args[args.indexOf(flag) + 1];
-  if (args[0] === "session" && args[1] === "inspect") assert.equal(args[2], session);
-  else assert.equal(value("-s"), session);
+  if (args[0] === "session" && args[1] === "inspect") assert.equal(args[2], root);
+  else assert.equal(value("-s"), root);
   const block = () => windows.flatMap(w => w.layers.flatMap((l: any) => l.blocks))
     .find((b: any) => b.block_id === value("-b"));
   if (args[0] === "session" && args[1] === "inspect") {
@@ -69,6 +68,8 @@ function run(command: string, args: string[]): string {
     return "";
   }
   if (args[0] === "send" || args[0] === "send-key") {
+    if (args[0] === "send") assert.ok(args.includes("--submit"), "text must be submitted atomically");
+    if (args[0] === "send-key") assert.equal(args.at(-1), "escape");
     if (failSend) throw new Error("input failed");
     assert.ok(block());
     return "";
@@ -90,7 +91,7 @@ const mux = await import("../pi-extension/subagents/mux.ts");
 const rex = await import("../pi-extension/subagents/rex.ts");
 
 beforeEach(() => {
-  process.env.REX_SESSION = session;
+  delete process.env.REX_SESSION;
   process.env.REX_BLOCK = "block:parent";
   process.env.REX_SERVER = server;
   process.env.PI_SUBAGENT_ROOT_OWNER = root;
@@ -116,10 +117,18 @@ after(() => {
 });
 
 describe("multiplexer selection", () => {
-  it("recognizes Rex and decodes its sandbox socket path", () => {
+  it("recognizes block-only Rex environments and decodes the sandbox socket path", () => {
+    assert.equal(process.env.REX_SESSION, undefined);
     assert.equal(mux.isMuxAvailable(), true);
     assert.equal(mux.muxSocketPath(), "/test/rex server.sock");
     assert.equal(mux.muxOwnerToken(), root);
+  });
+
+  it("ignores obsolete session IDs when targeting the root block", () => {
+    process.env.REX_SESSION = "session:stale";
+    const pane = mux.createSurface("modern");
+    mux.sendCommand(pane, "echo modern");
+    assert.equal(mux.surfaceExists(pane), true);
   });
 
   it("keeps tmux when Pi is running inside tmux in Rex", () => {
@@ -132,7 +141,8 @@ describe("multiplexer selection", () => {
   it("rejects a plain terminal or a missing Rex executable", () => {
     available.delete("rex");
     assert.equal(mux.isMuxAvailable(), false);
-    delete process.env.REX_SESSION;
+    available.add("rex");
+    delete process.env.REX_BLOCK;
     assert.equal(mux.isMuxAvailable(), false);
     assert.equal(mux.muxSocketPath(), null);
     assert.match(mux.muxSetupHint(), /Rex/);
@@ -163,15 +173,26 @@ describe("Rex surfaces", () => {
     assert.equal(mux.surfaceExists("block:missing"), false);
   });
 
-  it("dispatches text, Return, and Escape, and propagates input failures", () => {
+  it("submits text atomically, dispatches Escape, and propagates input failures", () => {
     const pane = mux.createSurface("input");
     mux.sendCommand(pane, "echo 'hello world'");
     mux.sendInterrupt(pane);
-    assert.ok(calls.some(c => c[0] === "send" && c.at(-1) === "echo 'hello world'"));
-    assert.ok(calls.some(c => c[0] === "send-key" && c.at(-1) === "enter"));
+    assert.deepEqual(calls.filter(c => c[0] === "send"), [
+      ["send", "-s", root, "-b", pane, "--submit", "--", "echo 'hello world'"],
+    ]);
+    assert.ok(!calls.some(c => c[0] === "send-key" && c.at(-1) === "enter"));
     assert.ok(calls.some(c => c[0] === "send-key" && c.at(-1) === "escape"));
     failSend = true;
     assert.throws(() => mux.sendCommand(pane, "hello"), /input failed/);
+  });
+
+  it("preserves multiline and option-like text in one atomic submission", () => {
+    const pane = mux.createSurface("literal");
+    const text = "--help\nquoted 'text' and \"text\"\n";
+    mux.sendCommand(pane, text);
+    assert.deepEqual(calls.filter(c => c[0] === "send"), [
+      ["send", "-s", root, "-b", pane, "--submit", "--", text],
+    ]);
   });
 
   it("reads recent unwrapped output synchronously and asynchronously", async () => {

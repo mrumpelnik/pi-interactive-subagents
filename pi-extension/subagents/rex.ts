@@ -20,19 +20,13 @@ interface RexWindow {
 }
 
 export function isRexAvailable(): boolean {
-  if (!process.env.REX_SESSION || !process.env.REX_BLOCK) return false;
+  if (!process.env.REX_BLOCK) return false;
   try {
     execFileSync("sh", ["-c", "command -v rex"], { stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
-}
-
-function session(): string {
-  const id = process.env.REX_SESSION;
-  if (!id) throw new Error("Subagents require a Rex session or tmux.");
-  return id;
 }
 
 export function muxOwnerToken(): string {
@@ -58,12 +52,14 @@ function rex(args: string[]): string {
 }
 
 function scope(): string[] {
-  return ["-s", session()];
+  // Full block IDs resolve to their current session. Keep descendants scoped
+  // to the root block rather than their own pane or the app's current focus.
+  return ["-s", muxOwnerToken()];
 }
 
 function workspaceDirectory(): string {
   const key = createHash("sha256")
-    .update(`${process.env.REX_SERVER ?? ""}\0${session()}\0${muxOwnerToken()}`)
+    .update(`${process.env.REX_SERVER ?? ""}\0${muxOwnerToken()}`)
     .digest("hex");
   return join(tmpdir(), "pi-subagents-rex", key);
 }
@@ -98,7 +94,7 @@ function withWorkspace<T>(operation: (state: Workspace) => T): T {
 }
 
 function windows(): RexWindow[] {
-  const view = JSON.parse(rex(["session", "inspect", session(), "--json"]));
+  const view = JSON.parse(rex(["session", "inspect", muxOwnerToken(), "--json"]));
   return view.windows;
 }
 
@@ -166,8 +162,7 @@ export function createSurfaceSplit(
 }
 
 export function sendCommand(surface: string, command: string): void {
-  rex(["send", ...scope(), "-b", surface, "--", command]);
-  rex(["send-key", ...scope(), "-b", surface, "enter"]);
+  rex(["send", ...scope(), "-b", surface, "--submit", "--", command]);
 }
 
 export function sendInterrupt(surface: string): void {

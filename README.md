@@ -25,7 +25,7 @@ See [`UPSTREAM.md`](UPSTREAM.md) for the full lineage and change notes.
 The backend is selected automatically:
 
 - **Inside tmux:** use an owned tmux window with tiled panes, even if tmux itself is running in Rex. Stable pane/window IDs and ownership options protect unrelated user windows.
-- **Directly in Rex:** use a native Rex tab with alternating right/below splits. `REX_SESSION` and `REX_BLOCK` identify the parent context, and `rex` must be on `PATH`. An atomically written, root-scoped ownership record under the system temporary directory tracks full tab/block IDs across reloads and nested processes. Renaming tabs does not affect ownership, and cleanup preserves user-added panes, even if a child is moved to another tab.
+- **Directly in Rex:** use a native Rex tab with alternating right/below splits. `REX_BLOCK` identifies the parent context, and `rex` must be on `PATH`. Descendants use the root block ID to target its current session; `REX_SESSION` is not used. An atomically written, root-scoped ownership record under the system temporary directory tracks full tab/block IDs across reloads and nested processes. Renaming tabs does not affect ownership, and cleanup preserves user-added panes, even if a child is moved to another tab.
 
 Rex operations use the CLI and the existing server connection; they do not require app Remote Control. The local Unix socket path in `REX_SERVER` is decoded and passed as a sandbox capability on both initial launch and resume, just as the tmux socket is. Connection and permission errors are reported, not worked around by starting another Rex server.
 
@@ -231,7 +231,7 @@ For tmux:
 tmux new -A -s pi 'pi'
 ```
 
-For Rex, start `pi` directly in a Rex terminal. The CLI must support background window/split creation (`--focus=false`), `session inspect --json`, `send`, `send-key`, `capture --unwrap`, `focus`, and `block close`.
+For Rex, start `pi` directly in a Rex terminal. Rex CLI and Server 1.0.2-preview.1 or newer are required, including atomic `send --submit`; older versions are not supported. The CLI must also support block IDs as session targets, background window/split creation (`--focus=false`), `session inspect --json`, `send-key`, `capture --unwrap`, `focus`, and `block close`.
 
 ## Tests
 
